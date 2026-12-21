@@ -44,6 +44,8 @@ Implemented:
   field of flat panels
 - Rivers and bays on Navara's water material, lit and with travelling waves
   that get rougher the louder the music is
+- Trees in the woods — the Imperial Palace, the shrine and temple groves, the
+  park woods — swaying harder the louder the music is
 - VJ mode: the visualizer runs off a live audio input and the interface gets
   out of the way, so the map can be projected
 
@@ -181,6 +183,18 @@ connection.
   globe turns into a pale grey ball. Waves also only advance while frames are
   being rendered, which in this demo means while something is playing, so the
   idle map gets a still mirror for free.
+- The trees come from `TreesPlugin` over the OpenMapTiles `landcover` of class
+  `wood`. Park lawns are their own class (`grass`, subclass `park`) and stay
+  flat. Navara ships no tree model, so `public/models/tree.glb` is a low-poly
+  one that `scripts/make-tree.py` writes (`python3 scripts/make-tree.py` after
+  changing its shape or colours). They are scenery rather than a beat effect:
+  a sway is a slow swing the engine runs, so the wind follows the smoothed
+  loudness, as the water does.
+- **A tile bakes at most five draped layers.** The ground cover (`landcover`,
+  `landuse`, `park`), the water fill and the roads take all five. A sixth —
+  `TreesPlugin`'s `canopy` fill — logs `Exceeded maximum MVT texture slots`
+  and the roads stop rendering, so the trees go without a canopy. Anything
+  else draped needs one of the five, or has to be undraped.
 - `depthOfField` cannot be used: Navara's wrapper builds the underlying
   `DepthOfFieldEffect` without passing the camera, so every frame throws
   `Cannot read properties of null (reading 'elements')`. `addEffect` itself
