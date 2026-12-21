@@ -40,6 +40,8 @@ Implemented:
   light up at once and die in about 120 ms, a strobe over the slower glow
 - Streets that glow with the bass: the road network lights up on the lowest
   band's beats, in its colour, at a little over half the low buildings' glow
+- A ring of light that runs out over the ground from the centre of the view
+  on a hard bass hit, 700 m in 0.35 s, fading as it goes
 - Screen-space ambient occlusion, so the city reads as blocks rather than a
   field of flat panels
 - Rivers and bays on Navara's water material, lit and with travelling waves
@@ -165,6 +167,12 @@ connection.
   is hidden on stop. It is not free — with the road glow on, a test run went
   from about 36 to about 28 fps — and `blur` on the lines made it worse
   (12 fps) and broke the render, so the lines are sharp.
+- The ground ring is a `PolylineMeshDesc` around the orbit centre, undraped
+  like the lit roads, its positions rebuilt every frame while it runs and
+  emptied between rings. It fires when the lowest band's punch crosses 0.06,
+  and again only once it has fallen under half of that: over the first two
+  minutes of three tracks of the catalogue, 0.4 to 0.8 rings a second. A
+  330 ms gap caps it at about three a second, the most a flash should repeat.
 - **Navara draws undraped vector polylines with the depth test off.**
   `PolylineMesh.initMaterial` sets `depthTest = false`, as an overlay, so the
   floating roads drew over every building in front of them, and the edge

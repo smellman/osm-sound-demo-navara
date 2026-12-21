@@ -108,6 +108,24 @@ const FLASH_DECAY_MS = 120
  */
 const FLASH_FLOOR = 0.04
 const FLASH_RANGE = 0.12
+
+/**
+ * The ground ring: a hard bass hit sends a ring of light out over the ground
+ * from the centre of the view, fast, and gone before the next one.
+ *
+ * It fires when the lowest band's punch crosses `RING_FLOOR`, and only again
+ * once the punch has fallen back under half of that. Measured over three
+ * tracks of the catalogue, that is 0.4 to 0.8 rings a second; `RING_GAP_MS`
+ * caps it at about three, the most a flash should repeat.
+ */
+const RING_FLOOR = 0.06
+const RING_GAP_MS = 330
+/** How long a ring takes to run out, and how far it gets, in metres. */
+const RING_MS = 350
+const RING_RADIUS = 700
+/** Emissive at the start of a ring, falling to 0 as it reaches its edge. */
+const RING_INTENSITY = 1
+const RING_LIGHTNESS = 65
 /** Edge strength at a full flash; past about 1 the lines are solid. */
 const FLASH_AT_FULL = 1.5
 /** Lighter than the glow, so the lines stand out against the lit faces. */
@@ -283,6 +301,11 @@ export const createVisualizer = (
   /** The edge flash: jumps to each beat's punch, then falls away. */
   let flash = 0
   const flashColor = new Color()
+  /** When the current ring went out, or `null` with no ring running. */
+  let ringStartedAt: number | null = null
+  let lastRingAt = -Infinity
+  let ringArmed = true
+  const ringColor = new Color()
   /** Smoothed band levels, 0-1, one per frequency band. */
   const levels = new Float32Array(BINS)
   let smoothedAverage = 0
@@ -333,6 +356,7 @@ export const createVisualizer = (
 
     // Each band glows on its own beats, in its own colour: the low city with
     // the bass, the towers with the highs.
+    let bassPunch = 0
     for (let band = 0; band < BINS; band += 1) {
       const level = levels[band] ?? 0
       const baseline = glowBaselines[band] ?? 0
@@ -345,6 +369,7 @@ export const createVisualizer = (
         (bandPunch - glow) *
           approach(elapsed, bandPunch > glow ? GLOW_ATTACK_MS : GLOW_DECAY_MS)
       glows[band] = next
+      if (band === 0) bassPunch = bandPunch
       const look = bandGlows[band]!
       look.color.setStyle(
         `hsl(${(hue + band * BAND_HUE_STEP) % 360}, ${GLOW_SATURATION}%, ${GLOW_LIGHTNESS}%)`,
@@ -376,6 +401,29 @@ export const createVisualizer = (
     // beats as the low city around them: the ground takes the bass.
     roadGlow.intensity = bandGlows[0]!.intensity * ROAD_GLOW_SHARE
     scene.setRoadGlow(roadGlow)
+    if (bassPunch < RING_FLOOR / 2) ringArmed = true
+    if (ringArmed && bassPunch >= RING_FLOOR && now - lastRingAt >= RING_GAP_MS) {
+      ringArmed = false
+      lastRingAt = now
+      ringStartedAt = now
+    }
+    if (ringStartedAt !== null) {
+      const t = (now - ringStartedAt) / RING_MS
+      if (t >= 1) {
+        ringStartedAt = null
+        scene.setGroundRing(null)
+      } else {
+        // Out fast and slowing, the way a shock wave spreads.
+        const eased = 1 - (1 - t) * (1 - t)
+        scene.setGroundRing({
+          radius: RING_RADIUS * eased,
+          color: ringColor.setStyle(
+            `hsl(${hue}, ${GLOW_SATURATION}%, ${RING_LIGHTNESS}%)`,
+          ),
+          intensity: RING_INTENSITY * (1 - t),
+        })
+      }
+    }
     scene.setBuildingEdges({
       color: flashColor.setStyle(
         `hsl(${hue}, ${GLOW_SATURATION}%, ${FLASH_LIGHTNESS}%)`,
@@ -420,11 +468,15 @@ export const createVisualizer = (
       glows.fill(0)
       flashBaseline = 0
       flash = 0
+      ringStartedAt = null
+      lastRingAt = -Infinity
+      ringArmed = true
       scene.setContinuousRendering(false)
       // Back to the city as it really is.
       scene.setBuildingHeights(realBuildingHeights)
       scene.setBuildingGlow(noBuildingGlow)
       scene.setRoadGlow(null)
+      scene.setGroundRing(null)
       scene.setBuildingEdges({ color: flashColor, strength: 0 })
       scene.setWaterChop(0)
       scene.setTreeWind(0)

@@ -12,6 +12,7 @@ import {
 } from 'three'
 import type {
   AmbientLightDesc,
+  PolylineMeshDesc,
   SelectiveBloomEffectDesc,
   SelectiveOutlineEffectDesc,
 } from '@navaramap/three-default-descs'
@@ -206,6 +207,23 @@ const LIT_ROADS = {
   width: 2,
 } as const
 
+/**
+ * The ring that runs out over the ground on a bass hit. Undraped, like the lit
+ * roads: a tile bakes at most five draped layers, and a draped line would not
+ * reach the bloom anyway.
+ */
+const GROUND_RING = {
+  /** Points around the circle. */
+  segments: 96,
+  /** Metres above the ground the orbit turns around. */
+  height: 2,
+  /** Pixels. */
+  width: 8,
+} as const
+
+/** Metres per degree of latitude, near enough for a ring a kilometre across. */
+const METRES_PER_DEGREE = 111_320
+
 /** Fallback block height for buildings the data has no height for. */
 export const MIN_BUILDING_HEIGHT = 3
 
@@ -365,6 +383,13 @@ export type MapScene = {
    * plain draped roads. Intensity 0 leaves them showing, unlit.
    */
   setRoadGlow: (glow: { color: Color; intensity: number } | null) => void
+  /**
+   * Draws the ground ring around the orbit centre at `radius` metres, or
+   * `null` to clear it.
+   */
+  setGroundRing: (
+    ring: { radius: number; color: Color; intensity: number } | null,
+  ) => void
   /** Lines the buildings' edges in a colour. Strength 0 is off. */
   setBuildingEdges: (edges: { color: Color; strength: number }) => void
   /**
@@ -587,9 +612,11 @@ export const createMapScene = async (
     | {
         edges: ReturnType<typeof view.addEffect<SelectiveOutlineEffectDesc>>
         litRoads: ReturnType<typeof view.addLayer>
+        groundRing: ReturnType<typeof view.addMesh<PolylineMeshDesc>>
       }
     | undefined
   let litRoadsShown = false
+  let groundRingShown = false
   const ensureBeatEffects = () => {
     if (beatEffects) return beatEffects
     const bloom = view.addEffect<SelectiveBloomEffectDesc>({
@@ -615,7 +642,19 @@ export const createMapScene = async (
     litRoads.on('featureCreated', ({ evaluator }) => {
       restoreDepthTest(evaluator)
     })
-    beatEffects = { edges, litRoads }
+    // Empty until a hit: a line without positions draws nothing.
+    const groundRing = view.addMesh<PolylineMeshDesc>({
+      polyline: {
+        positions: [],
+        ring: true,
+        clampToGround: false,
+        height: GROUND_RING.height,
+        width: GROUND_RING.width,
+        emissiveIntensity: 0,
+      },
+      effectIds: [bloom.id],
+    })
+    beatEffects = { edges, litRoads, groundRing }
     return beatEffects
   }
 
@@ -697,6 +736,35 @@ export const createMapScene = async (
         },
       })
       litRoadsShown = true
+    },
+    setGroundRing: (ring) => {
+      if (!ring) {
+        if (!groundRingShown) return
+        groundRingShown = false
+        beatEffects?.groundRing.update({ polyline: { positions: [] } })
+        return
+      }
+      const { groundRing } = ensureBeatEffects()
+      const { lng, lat, height } = orbitTarget
+      const metresPerLng = METRES_PER_DEGREE * Math.cos((lat * Math.PI) / 180)
+      const positions = []
+      for (let i = 0; i < GROUND_RING.segments; i += 1) {
+        const angle = (2 * Math.PI * i) / GROUND_RING.segments
+        positions.push({
+          lng: lng + (Math.sin(angle) * ring.radius) / metresPerLng,
+          lat: lat + (Math.cos(angle) * ring.radius) / METRES_PER_DEGREE,
+          height,
+        })
+      }
+      groundRing.update({
+        polyline: {
+          positions,
+          color: ring.color,
+          emissiveColor: ring.color,
+          emissiveIntensity: ring.intensity,
+        },
+      })
+      groundRingShown = true
     },
     setBuildingEdges: ({ color: edgeColor, strength }) => {
       if (strength <= 0 && !beatEffects) return
