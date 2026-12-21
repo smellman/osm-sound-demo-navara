@@ -42,6 +42,10 @@ Implemented:
   band's beats, in its colour, at a little over half the low buildings' glow
 - A ring of light that runs out over the ground from the centre of the view
   on a hard bass hit, 700 m in 0.35 s, fading as it goes
+- Traffic on the main roads: small white and red lights, head and tail
+  lights seen from above, run along the roads around the centre of the view,
+  keeping to the left lane. They cruise between beats and surge forward on the
+  bass
 - Screen-space ambient occlusion, so the city reads as blocks rather than a
   field of flat panels
 - Rivers and bays on Navara's water material, lit and with travelling waves
@@ -173,6 +177,20 @@ connection.
   and again only once it has fallen under half of that: over the first two
   minutes of three tracks of the catalogue, 0.4 to 0.8 rings a second. A
   330 ms gap caps it at about three a second, the most a flash should repeat.
+- The traffic is a custom Navara motion (`MotionDesc`, in `src/traffic.ts`)
+  moving two instanced sphere meshes, one for the white lights and one for
+  the red. Navara keeps tile geometry to itself, so the roads are read
+  straight from the same vector tiles: the 3 × 3 zoom-14 tiles around the
+  centre of the view, decoded with `@mapbox/vector-tile` and `pbf`, keeping
+  the `transportation` classes `motorway` to `tertiary` above ground. They
+  are read again when the centre moves 1.5 km. The roads and the cars, one
+  every 70 m each way and at most 4000, go to the GPU once as float
+  textures, and the motion's shader places every light along its road from a
+  single uniform: the distance the traffic has run, which the visualizer
+  advances at 40 m/s plus up to 160 m/s more on the bass. One-way roads carry
+  cars one way only. Tokyo's main roads are mostly mapped as a one-way line
+  per carriageway, so a light's colour is not its direction: half are white
+  and half red. In a test run the frame rate stayed at about 29 fps.
 - **Navara draws undraped vector polylines with the depth test off.**
   `PolylineMesh.initMaterial` sets `depthTest = false`, as an overlay, so the
   floating roads drew over every building in front of them, and the edge
