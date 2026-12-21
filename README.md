@@ -32,8 +32,12 @@ Implemented:
 - Wave mode (the water button in the player): instead of dancing by band, the
   buildings ripple outward from the centre of the view with the beat, as in
   the original's wave mode
-- A bloom glow on the buildings that pulses with the beat, in the colour the
-  hue sweep is passing through
+- A bloom glow on the buildings that pulses with the beat, band by band: each
+  building glows on its own band's beats and in its own band's colour, so the
+  low city lights up with the bass and the towers with the highs, while the
+  hue sweep turns all the colours together
+- An edge flash on the stronger beats: the buildings' outlines and roof lines
+  light up at once and die in about 120 ms, a strobe over the slower glow
 - Screen-space ambient occlusion, so the city reads as blocks rather than a
   field of flat panels
 - Rivers and bays on Navara's water material, lit and with travelling waves
@@ -92,10 +96,6 @@ connection.
 
 ## Notes
 
-- `@navaramap/three` inlines three's core into its own bundle, so the console
-  shows a `THREE.WARNING: Multiple instances of Three.js being imported` on
-  startup. It is upstream, still present in 0.3.0, and does not affect
-  rendering.
 - The building layer takes a while to fully populate on first load: the vector
   tileset maxes out at zoom 14 and the building geometry is the heaviest part
   of each tile.
@@ -138,7 +138,23 @@ connection.
 - The glow follows what a beat adds over a 1.2s baseline, not the loudness
   itself. Every signal in the chain sits near its ceiling — the loudest band's
   median is 0.82 against a maximum of 0.93 — so driving the glow from one
-  directly gives a city that glows flat out instead of pulsing.
+  directly gives a city that glows flat out instead of pulsing. Each band has
+  its own baseline, so a band glows on its own beats.
+- The glow is a per-feature emissive, evaluated with the heights, which
+  Navara 0.4 supports. The evaluator returns both the colour and the intensity
+  for every building, every time, including the unlit ones: a building given
+  an intensity but no colour multiplies black, and one given neither keeps
+  the last values it had. Setting the glow on the layer with `update()` every
+  frame, as before, would also re-run the whole evaluation a second time.
+- The edge flash is Navara 0.4's `selectiveOutline` with `innerEdges`, which
+  also draws roof lines and steps, not only the outline of the skyline. It
+  follows the same beat signal as the glow, against the loudest band, but only
+  past a floor: over three tracks of the catalogue that signal sits under 0.03
+  three quarters of the time, and a floor of 0.04 flashes the edges about once
+  every one to two seconds. Inner edges fade out from 1.5 to 3 km, where the
+  blocks are too small for their edges not to fill them solid. Like the bloom,
+  the outline pass waits for the first beat, so the idle map does not pay for
+  it.
 - Screen-space reflections were tried and dropped. With the buildings given a
   reflectivity, the pass changed exactly zero pixels at both the demo's camera
   and a street-level one.
@@ -154,7 +170,7 @@ connection.
   `DepthOfFieldEffect` without passing the camera, so every frame throws
   `Cannot read properties of null (reading 'elements')`. `addEffect` itself
   succeeds, which makes it look like a scene problem rather than a one-line
-  upstream bug. Still the case in 0.3.0.
+  upstream bug. Still the case in 0.4.0.
 - The experimental `MapLibreStylePlugin` works — the demo's original
   `maptiler-toner-ja` style renders, labels and all — but is not used here. It
   needs `text-font` rewritten as `["literal", [...]]`, cannot read the legacy
@@ -162,10 +178,10 @@ connection.
   must be supplied by hand, and keeps its sources private, which means a second
   copy of the same tileset. The hand-written dark palette is also the look this
   demo wants.
-- `.claude/skills/navara-usage/` is a copy of the navara-usage skill, for AI
-  coding agents working on this project. Since 0.3.0 the skill ships inside the
-  package, so refreshing it is
-  `cp -R node_modules/@navaramap/three/skills/navara-usage .claude/skills/`.
+- `@navaramap/three` ships the navara-usage and navara-issue skills, for AI
+  coding agents working on this project. `pnpm-workspace.yaml` permits them,
+  so `pnpm install` links them into `.claude/skills/`, and they follow the
+  installed Navara version.
 
 ## License of the code
 
