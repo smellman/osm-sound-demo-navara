@@ -71,6 +71,26 @@ const GLOW_SATURATION = 95
 const GLOW_LIGHTNESS = 55
 
 /**
+ * The edge flash: the buildings' outlines and roof lines light up on the same
+ * beats the glow swells on, but hit at once and die fast, so they read as a
+ * strobe over the slower glow rather than more of it.
+ */
+const FLASH_DECAY_MS = 120
+/**
+ * The punch a beat needs before the edges light, and how far past that it
+ * takes to light them fully. Measured over three tracks of the catalogue the
+ * punch sits under 0.03 three quarters of the time, and a beat pushes it to
+ * 0.1 or more; these keep the edges dark between beats and flash them on the
+ * stronger ones, about once every one to two seconds.
+ */
+const FLASH_FLOOR = 0.04
+const FLASH_RANGE = 0.12
+/** Edge strength at a full flash; past about 1 the lines are solid. */
+const FLASH_AT_FULL = 1.5
+/** Lighter than the glow, so the lines stand out against the lit faces. */
+const FLASH_LIGHTNESS = 80
+
+/**
  * How loud the music has to get before the water is at its roughest. The
  * smoothed average measures 0.39 at its median and 0.54 at its loudest, so
  * this puts a busy passage near the top of the range without pinning there.
@@ -231,6 +251,9 @@ export const createVisualizer = (
   let glowBaseline = 0
   /** The glow actually in force, easing towards each beat's punch. */
   let glow = 0
+  /** The edge flash: jumps to each beat's punch, then falls away. */
+  let flash = 0
+  const flashColor = new Color()
   /** Smoothed band levels, 0-1, one per frequency band. */
   const levels = new Float32Array(BINS)
   let smoothedAverage = 0
@@ -276,6 +299,8 @@ export const createVisualizer = (
     glow +=
       (punch - glow) *
       approach(elapsed, punch > glow ? GLOW_ATTACK_MS : GLOW_DECAY_MS)
+    const hit = Math.min(1, Math.max(0, (punch - FLASH_FLOOR) / FLASH_RANGE))
+    flash = Math.max(hit, flash * (1 - approach(elapsed, FLASH_DECAY_MS)))
     const hue = (now / HUE_MS_PER_DEGREE) % 360
 
     if (waveMode) {
@@ -301,6 +326,12 @@ export const createVisualizer = (
         `hsl(${hue}, ${GLOW_SATURATION}%, ${GLOW_LIGHTNESS}%)`,
       ),
       intensity: glow * GLOW_AT_FULL_PUNCH,
+    })
+    scene.setBuildingEdges({
+      color: flashColor.setStyle(
+        `hsl(${hue}, ${GLOW_SATURATION}%, ${FLASH_LIGHTNESS}%)`,
+      ),
+      strength: flash * FLASH_AT_FULL,
     })
     scene.orbitTo(
       (orbitFrom + (now - orbitStartedAt) * ORBIT_DEGREES_PER_MS) % 360,
@@ -338,10 +369,12 @@ export const createVisualizer = (
       smoothedAverage = 0
       glowBaseline = 0
       glow = 0
+      flash = 0
       scene.setContinuousRendering(false)
       // Back to the city as it really is.
       scene.setBuildingHeights(realBuildingHeights)
       scene.setBuildingGlow({ color: glowColor, intensity: 0 })
+      scene.setBuildingEdges({ color: flashColor, strength: 0 })
       scene.setWaterChop(0)
       scene.resetFillLight()
     },

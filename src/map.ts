@@ -8,6 +8,7 @@ import { Vector3, type BufferAttribute, type Object3D } from 'three'
 import type {
   AmbientLightDesc,
   SelectiveBloomEffectDesc,
+  SelectiveOutlineEffectDesc,
 } from '@navaramap/three-default-descs'
 import {
   DefaultPlugin,
@@ -115,6 +116,20 @@ const BLOOM = {
   strength: 1.2,
   radius: 0.6,
   threshold: 0,
+} as const
+
+/**
+ * The edges that flash on the beat. Inner edges too, so every roof line and
+ * step of a building lights up, not just the outline of the whole skyline.
+ */
+const EDGES = {
+  thickness: 1,
+  innerEdges: true,
+  /**
+   * Metres from the camera over which inner edges fade out. Past that the
+   * blocks are a few pixels each and their edges would fill them solid.
+   */
+  innerEdgeFadeDistance: [1500, 3000],
 } as const
 
 /**
@@ -272,6 +287,8 @@ export type MapScene = {
   setBuildingHeights: (heights: BuildingHeights) => void
   /** How the buildings glow into the bloom. Intensity 0 is off. */
   setBuildingGlow: (glow: { color: Color; intensity: number }) => void
+  /** Lines the buildings' edges in a colour. Strength 0 is off. */
+  setBuildingEdges: (edges: { color: Color; strength: number }) => void
   /**
    * How rough the water runs, from 0 (a still mirror) to 1 (whipped up). The
    * visualizer drives it from the music; `stop` puts it back to 0.
@@ -461,14 +478,27 @@ export const createMapScene = async (
   }
 
   /**
-   * Bloom reads the emissive buffer through an id mask, so only the layers
-   * that name it in `effectIds` glow — here, the buildings and nothing else.
+   * The glow and the edges read the scene through an id mask, so only the
+   * layers that name them in `effectIds` take them — here, the buildings and
+   * nothing else. Both wait for the first beat, so the idle map pays for
+   * neither pass.
    */
-  let bloom: ReturnType<typeof view.addEffect<SelectiveBloomEffectDesc>> | undefined
-  const ensureBloom = () => {
-    if (bloom) return
-    bloom = view.addEffect<SelectiveBloomEffectDesc>({ selectiveBloom: BLOOM })
-    buildings.update({ polygon: { effectIds: [bloom.id] } })
+  let beatEffects:
+    | {
+        edges: ReturnType<typeof view.addEffect<SelectiveOutlineEffectDesc>>
+      }
+    | undefined
+  const ensureBeatEffects = () => {
+    if (beatEffects) return beatEffects
+    const bloom = view.addEffect<SelectiveBloomEffectDesc>({
+      selectiveBloom: BLOOM,
+    })
+    const edges = view.addEffect<SelectiveOutlineEffectDesc>({
+      selectiveOutline: { ...EDGES, edgeStrength: 0 },
+    })
+    buildings.update({ polygon: { effectIds: [bloom.id, edges.id] } })
+    beatEffects = { edges }
+    return beatEffects
   }
 
   /** Keyed by evaluator, so a tile's centroids go when the tile does. */
@@ -513,9 +543,15 @@ export const createMapScene = async (
       buildings.forceUpdate()
     },
     setBuildingGlow: ({ color: glowColor, intensity }) => {
-      if (intensity > 0) ensureBloom()
+      if (intensity > 0) ensureBeatEffects()
       buildings.update({
         polygon: { emissiveColor: glowColor, emissiveIntensity: intensity },
+      })
+    },
+    setBuildingEdges: ({ color: edgeColor, strength }) => {
+      if (strength <= 0 && !beatEffects) return
+      ensureBeatEffects().edges.update({
+        selectiveOutline: { color: edgeColor, edgeStrength: strength },
       })
     },
     setWaterChop: (level) => {
