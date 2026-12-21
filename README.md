@@ -38,6 +38,8 @@ Implemented:
   hue sweep turns all the colours together
 - An edge flash on the stronger beats: the buildings' outlines and roof lines
   light up at once and die in about 120 ms, a strobe over the slower glow
+- Streets that glow with the bass: the road network lights up on the lowest
+  band's beats, in its colour, at a little over half the low buildings' glow
 - Screen-space ambient occlusion, so the city reads as blocks rather than a
   field of flat panels
 - Rivers and bays on Navara's water material, lit and with travelling waves
@@ -155,6 +157,19 @@ connection.
   blocks are too small for their edges not to fill them solid. Like the bloom,
   the outline pass waits for the first beat, so the idle map does not pay for
   it.
+- The road glow is a second, undraped copy of the road network, 1 m over the
+  draped one: a draped line bakes into the tile texture and never reaches the
+  bloom, the same reason the water is a slab. It waits for the first beat and
+  is hidden on stop. It is not free — with the road glow on, a test run went
+  from about 36 to about 28 fps — and `blur` on the lines made it worse
+  (12 fps) and broke the render, so the lines are sharp.
+- **Navara draws undraped vector polylines with the depth test off.**
+  `PolylineMesh.initMaterial` sets `depthTest = false`, as an overlay, so the
+  floating roads drew over every building in front of them, and the edge
+  flash then outlined them across the roofs. The lit road layer turns the
+  depth test back on for its own meshes on `featureCreated`, through the
+  evaluator's private mesh, as the building centroids do. Still the case in
+  0.4.0.
 - Screen-space reflections were tried and dropped. With the buildings given a
   reflectivity, the pass changed exactly zero pixels at both the demo's camera
   and a street-level one.
