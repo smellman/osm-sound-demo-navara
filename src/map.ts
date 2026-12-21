@@ -270,6 +270,20 @@ const readBuildingCentroids = (
 }
 
 /** Buildings at their real heights — how the map looks with no music playing. */
+/**
+ * Decides how a building glows into the bloom, from its `render_height` in
+ * metres: the colour and the emissive intensity, 0 for none.
+ */
+export type BuildingGlow = (renderHeight: number) => {
+  color: Color
+  intensity: number
+}
+
+const NO_GLOW = { color: color('#000000'), intensity: 0 }
+
+/** No building glows — how the map looks with no music playing. */
+export const noBuildingGlow: BuildingGlow = () => NO_GLOW
+
 export const realBuildingHeights: BuildingHeights = (renderHeight, minHeight) => ({
   height: minHeight,
   // Buildings with no height tag still deserve a footprint block.
@@ -285,8 +299,11 @@ export type MapScene = {
   orbitCenter: () => Readonly<Vector3>
   /** Swaps the function that decides building heights, and re-renders with it. */
   setBuildingHeights: (heights: BuildingHeights) => void
-  /** How the buildings glow into the bloom. Intensity 0 is off. */
-  setBuildingGlow: (glow: { color: Color; intensity: number }) => void
+  /**
+   * Swaps the function that decides how each building glows, and re-renders
+   * with it.
+   */
+  setBuildingGlow: (glow: BuildingGlow) => void
   /** Lines the buildings' edges in a colour. Strength 0 is off. */
   setBuildingEdges: (edges: { color: Color; strength: number }) => void
   /**
@@ -509,16 +526,28 @@ export const createMapScene = async (
   })
 
   let buildingHeights = realBuildingHeights
+  let buildingGlow = noBuildingGlow
   buildings.on('featureUpdated', ({ evaluator }) => {
     addSceneEffects()
     const centroids = centroidsByTile.get(evaluator)
     evaluator.evaluate(
-      ({ properties, batchId }) =>
-        buildingHeights(
-          (properties?.['render_height'] as number | undefined) ?? 0,
-          (properties?.['render_min_height'] as number | undefined) ?? 0,
-          centroids?.get(centroidKey(batchId)),
-        ),
+      ({ properties, batchId }) => {
+        const renderHeight =
+          (properties?.['render_height'] as number | undefined) ?? 0
+        const glow = buildingGlow(renderHeight)
+        return {
+          ...buildingHeights(
+            renderHeight,
+            (properties?.['render_min_height'] as number | undefined) ?? 0,
+            centroids?.get(centroidKey(batchId)),
+          ),
+          // Both, every time, even unlit: a building given an intensity but
+          // no colour multiplies black, and one given neither keeps the last
+          // values it had.
+          emissive: glow.color,
+          emissiveIntensity: glow.intensity,
+        }
+      },
       { filters: ['render_height', 'render_min_height'] },
     )
   })
@@ -542,11 +571,12 @@ export const createMapScene = async (
       // fires `featureUpdated` again for the features already loaded.
       buildings.forceUpdate()
     },
-    setBuildingGlow: ({ color: glowColor, intensity }) => {
-      if (intensity > 0) ensureBeatEffects()
-      buildings.update({
-        polygon: { emissiveColor: glowColor, emissiveIntensity: intensity },
-      })
+    setBuildingGlow: (glow) => {
+      if (glow !== noBuildingGlow) ensureBeatEffects()
+      buildingGlow = glow
+      // The same re-evaluation as the heights; two calls in one frame still
+      // make one pass.
+      buildings.forceUpdate()
     },
     setBuildingEdges: ({ color: edgeColor, strength }) => {
       if (strength <= 0 && !beatEffects) return

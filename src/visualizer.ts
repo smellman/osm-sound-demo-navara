@@ -3,7 +3,9 @@ import type { Vector3 } from 'three'
 import { BINS, type AudioEngine } from './audio'
 import {
   MIN_BUILDING_HEIGHT,
+  noBuildingGlow,
   realBuildingHeights,
+  type BuildingGlow,
   type BuildingHeights,
   type MapScene,
 } from './map'
@@ -15,6 +17,13 @@ import {
  */
 const BAND_RANGE = 200
 const BAND_WIDTH = BAND_RANGE / BINS
+
+/**
+ * The band a building belongs to. Buildings taller than the top of the range
+ * join the last band rather than dropping out of the scene.
+ */
+const bandOf = (renderHeight: number) =>
+  Math.min(BINS - 1, Math.floor(renderHeight / BAND_WIDTH))
 
 /**
  * How far a band's peak lifts its buildings. The metres part is flat, so a
@@ -32,7 +41,15 @@ const ORBIT_DEGREES_PER_MS = 1 / 700
 const HUE_MS_PER_DEGREE = 165
 
 /**
+ * How far apart in hue neighbouring bands glow, in degrees. The bands span
+ * three quarters of the colour wheel, so the low city and the towers glow in
+ * clearly different colours while the sweep turns them all together.
+ */
+const BAND_HUE_STEP = 270 / BINS
+
+/**
  * How quickly the baseline the glow is measured against follows the music.
+ * Each band has its own, and so does the edge flash, against the loudest band.
  *
  * The band envelopes sit near their ceiling most of the time — measured over
  * playback, the loudest band's median is 0.82 against a maximum of 0.93 — so
@@ -119,9 +136,7 @@ const approach = (elapsed: number, timeConstant: number) =>
 const liftedHeights =
   (levels: Readonly<Float32Array>): BuildingHeights =>
   (renderHeight, minHeight) => {
-    // Buildings taller than the top of the range join the last band rather
-    // than dropping out of the scene.
-    const band = Math.min(BINS - 1, Math.floor(renderHeight / BAND_WIDTH))
+    const band = bandOf(renderHeight)
     const resting = Math.max(renderHeight, minHeight + MIN_BUILDING_HEIGHT)
     const lift = BAND_LIFT_METRES + resting * BAND_LIFT_RATIO
     return {
@@ -246,11 +261,19 @@ export const createVisualizer = (
   audio: AudioEngine,
 ): Visualizer => {
   const lightColor = new Color()
-  const glowColor = new Color()
-  /** Slow follower of the loudest band; the glow is whatever rises above it. */
-  let glowBaseline = 0
-  /** The glow actually in force, easing towards each beat's punch. */
-  let glow = 0
+  /** Slow follower of each band; its glow is whatever rises above it. */
+  const glowBaselines = new Float32Array(BINS)
+  /** Each band's glow actually in force, easing towards its punch. */
+  const glows = new Float32Array(BINS)
+  /** What each band's buildings glow with, rewritten every frame. */
+  const bandGlows = Array.from({ length: BINS }, () => ({
+    color: new Color(),
+    intensity: 0,
+  }))
+  const glowByBand: BuildingGlow = (renderHeight) =>
+    bandGlows[bandOf(renderHeight)] ?? bandGlows[0]!
+  /** Slow follower of the loudest band, which the edge flash rises over. */
+  let flashBaseline = 0
   /** The edge flash: jumps to each beat's punch, then falls away. */
   let flash = 0
   const flashColor = new Color()
@@ -289,19 +312,37 @@ export const createVisualizer = (
       if (next > peak) peak = next
     }
     smoothedAverage += (average - smoothedAverage) * approach(elapsed, RELEASE_MS)
-    glowBaseline += (peak - glowBaseline) * approach(elapsed, GLOW_BASELINE_MS)
+    flashBaseline += (peak - flashBaseline) * approach(elapsed, GLOW_BASELINE_MS)
 
     orbitStartedAt ??= now
 
     // Only what a beat adds over the running baseline, so the city is dark
     // between beats instead of glowing flat out.
-    const punch = Math.min(1, Math.max(0, peak - glowBaseline) * GLOW_PUNCH_GAIN)
-    glow +=
-      (punch - glow) *
-      approach(elapsed, punch > glow ? GLOW_ATTACK_MS : GLOW_DECAY_MS)
+    const punch = Math.min(1, Math.max(0, peak - flashBaseline) * GLOW_PUNCH_GAIN)
     const hit = Math.min(1, Math.max(0, (punch - FLASH_FLOOR) / FLASH_RANGE))
     flash = Math.max(hit, flash * (1 - approach(elapsed, FLASH_DECAY_MS)))
     const hue = (now / HUE_MS_PER_DEGREE) % 360
+
+    // Each band glows on its own beats, in its own colour: the low city with
+    // the bass, the towers with the highs.
+    for (let band = 0; band < BINS; band += 1) {
+      const level = levels[band] ?? 0
+      const baseline = glowBaselines[band] ?? 0
+      const bandPunch = Math.min(1, Math.max(0, level - baseline) * GLOW_PUNCH_GAIN)
+      glowBaselines[band] =
+        baseline + (level - baseline) * approach(elapsed, GLOW_BASELINE_MS)
+      const glow = glows[band] ?? 0
+      const next =
+        glow +
+        (bandPunch - glow) *
+          approach(elapsed, bandPunch > glow ? GLOW_ATTACK_MS : GLOW_DECAY_MS)
+      glows[band] = next
+      const look = bandGlows[band]!
+      look.color.setStyle(
+        `hsl(${(hue + band * BAND_HUE_STEP) % 360}, ${GLOW_SATURATION}%, ${GLOW_LIGHTNESS}%)`,
+      )
+      look.intensity = next * GLOW_AT_FULL_PUNCH
+    }
 
     if (waveMode) {
       let energy = 0
@@ -319,14 +360,7 @@ export const createVisualizer = (
     // The water takes the smoothed average rather than the beat: a river
     // builds and settles over a passage, it does not flinch on every kick.
     scene.setWaterChop(Math.min(1, smoothedAverage / CHOP_AT_FULL_LEVEL))
-    // The whole layer glows together: bloom reads one emissive buffer, so the
-    // per-band difference stays in the heights rather than the light.
-    scene.setBuildingGlow({
-      color: glowColor.setStyle(
-        `hsl(${hue}, ${GLOW_SATURATION}%, ${GLOW_LIGHTNESS}%)`,
-      ),
-      intensity: glow * GLOW_AT_FULL_PUNCH,
-    })
+    scene.setBuildingGlow(glowByBand)
     scene.setBuildingEdges({
       color: flashColor.setStyle(
         `hsl(${hue}, ${GLOW_SATURATION}%, ${FLASH_LIGHTNESS}%)`,
@@ -367,13 +401,14 @@ export const createVisualizer = (
       levels.fill(0)
       energyHistory.clear()
       smoothedAverage = 0
-      glowBaseline = 0
-      glow = 0
+      glowBaselines.fill(0)
+      glows.fill(0)
+      flashBaseline = 0
       flash = 0
       scene.setContinuousRendering(false)
       // Back to the city as it really is.
       scene.setBuildingHeights(realBuildingHeights)
-      scene.setBuildingGlow({ color: glowColor, intensity: 0 })
+      scene.setBuildingGlow(noBuildingGlow)
       scene.setBuildingEdges({ color: flashColor, strength: 0 })
       scene.setWaterChop(0)
       scene.resetFillLight()
