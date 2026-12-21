@@ -3,3 +3,6 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - sass@1.105.2
   - '@navaramap/*'
+permissions:
+  '@navaramap/three':
+    skills: [navara-issue, navara-usage]

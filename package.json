@@ -4,27 +4,27 @@
   "version": "0.0.0",
   "license": "BSD-3-Clause",
   "type": "module",
-  "packageManager": "pnpm@12.15.0",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
-    "@navaramap/three": "^0.3.0",
-    "@navaramap/three-default-descs": "0.3.0",
-    "@navaramap/three-default-plugin": "^0.3.0",
-    "@navaramap/three-plugins": "^0.3.0",
+    "@navaramap/three": "^0.4.0",
+    "@navaramap/three-default-descs": "0.4.0",
+    "@navaramap/three-default-plugin": "^0.4.0",
+    "@navaramap/three-plugins": "^0.4.0",
     "@popperjs/core": "^2.11.8",
-    "bootstrap": "^5.3.8",
+    "bootstrap": "^5.3.9",
     "bootstrap-icons": "^1.13.2",
     "postprocessing": "^6.39.6",
     "three": "^0.187.0"
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
-    "sass": "^1.108.1",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.6"
+    "sass": "^1.109.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
   }
 }
