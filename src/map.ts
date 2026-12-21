@@ -4,16 +4,23 @@ import ThreeView, {
   vector3ToGeodetic,
   type FeatureEvaluator,
 } from '@navaramap/three'
-import { Vector3, type BufferAttribute, type Object3D } from 'three'
+import {
+  Vector3,
+  type BufferAttribute,
+  type Material,
+  type Object3D,
+} from 'three'
 import type {
   AmbientLightDesc,
+  PolylineMeshDesc,
   SelectiveBloomEffectDesc,
+  SelectiveOutlineEffectDesc,
 } from '@navaramap/three-default-descs'
 import {
   DefaultPlugin,
   type DefaultDescriptions,
 } from '@navaramap/three-default-plugin'
-import { TileJsonPlugin } from '@navaramap/three-plugins'
+import { TileJsonPlugin, TreesPlugin } from '@navaramap/three-plugins'
 
 /**
  * OpenStreetMap Japan's OpenMapTiles vector tileset — the same data the
@@ -118,6 +125,20 @@ const BLOOM = {
 } as const
 
 /**
+ * The edges that flash on the beat. Inner edges too, so every roof line and
+ * step of a building lights up, not just the outline of the whole skyline.
+ */
+const EDGES = {
+  thickness: 1,
+  innerEdges: true,
+  /**
+   * Metres from the camera over which inner edges fade out. Past that the
+   * blocks are a few pixels each and their edges would fill them solid.
+   */
+  innerEdgeFadeDistance: [1500, 3000],
+} as const
+
+/**
  * The water layer. OpenMapTiles' `water` covers rivers, moats and bays rather
  * than open ocean, so the wave scale is capped at the body of water a city
  * actually has; `ocean` would roll swell up the Sumida.
@@ -140,6 +161,26 @@ const WATER = {
 } as const
 
 /**
+ * Trees in the woods: OpenMapTiles `landcover` of class `wood`, which in Tokyo
+ * is the Imperial Palace, the shrine and temple groves and the park woods. The
+ * lawns (`grass`, subclass `park`) stay flat. The model is the low-poly tree
+ * `scripts/make-tree.py` writes. They are scenery, not a beat effect: a sway
+ * is a slow swing the engine runs, so the wind only follows the loudness over
+ * a passage, as the water does, and the trees stand still on the idle map.
+ */
+const TREES = {
+  url: `${import.meta.env.BASE_URL}models/tree.glb`,
+  /** Metres tall, give or take `sizeVariation`. */
+  size: 11,
+  sizeVariation: 0.3,
+  /** Trees per hectare: a grove, not a closed forest. */
+  density: 150,
+  /** Sway of a tree top, as a fraction of its height, quiet and at full level. */
+  calmWind: 0,
+  loudWind: 0.04,
+} as const
+
+/**
  * Colours for Navara's built-in attribution UI, so its popover matches the
  * demo's dark Bootstrap theme instead of its own light default. The credits
  * themselves come from the TileJSON, via `TileJsonPlugin`.
@@ -153,6 +194,35 @@ const ATTRIBUTION_STYLE = {
   listStyleColor: '#6c757d',
   borderColor: 'rgba(255, 255, 255, 0.15)',
 } as const
+
+/**
+ * The roads that glow with the beat. A draped line bakes into the tile texture
+ * and never reaches the emissive buffer the bloom reads, so the glow is a
+ * second, undraped copy of the road network floated just off the ground over
+ * the draped one, as the water does.
+ */
+const LIT_ROADS = {
+  /** Metres above the ground: enough to clear the draped roads under it. */
+  height: 1,
+  width: 2,
+} as const
+
+/**
+ * The ring that runs out over the ground on a bass hit. Undraped, like the lit
+ * roads: a tile bakes at most five draped layers, and a draped line would not
+ * reach the bloom anyway.
+ */
+const GROUND_RING = {
+  /** Points around the circle. */
+  segments: 96,
+  /** Metres above the ground the orbit turns around. */
+  height: 2,
+  /** Pixels. */
+  width: 8,
+} as const
+
+/** Metres per degree of latitude, near enough for a ring a kilometre across. */
+const METRES_PER_DEGREE = 111_320
 
 /** Fallback block height for buildings the data has no height for. */
 export const MIN_BUILDING_HEIGHT = 3
@@ -199,6 +269,25 @@ export type BuildingHeights = (
  * same way makes the two meet.
  */
 const centroidKey = (batchId: number) => Math.fround(batchId)
+
+/**
+ * Navara draws every undraped vector polyline with the depth test off
+ * (`PolylineMesh.initMaterial`), as an overlay: right for a route over the
+ * map, wrong for roads in a city, which then shine through every building in
+ * front of them. The lit roads turn it back on for their own meshes. Reaches
+ * into the evaluator's private mesh, as the centroids below do.
+ */
+const restoreDepthTest = (evaluator: FeatureEvaluator) => {
+  const obj = (evaluator as unknown as { obj?: Object3D }).obj
+  obj?.traverse((child) => {
+    const { material } = child as Object3D & {
+      material?: Material | Material[]
+    }
+    for (const m of Array.isArray(material) ? material : material ? [material] : []) {
+      m.depthTest = true
+    }
+  })
+}
 
 const readBuildingCentroids = (
   evaluator: FeatureEvaluator,
@@ -255,6 +344,20 @@ const readBuildingCentroids = (
 }
 
 /** Buildings at their real heights — how the map looks with no music playing. */
+/**
+ * Decides how a building glows into the bloom, from its `render_height` in
+ * metres: the colour and the emissive intensity, 0 for none.
+ */
+export type BuildingGlow = (renderHeight: number) => {
+  color: Color
+  intensity: number
+}
+
+const NO_GLOW = { color: color('#000000'), intensity: 0 }
+
+/** No building glows — how the map looks with no music playing. */
+export const noBuildingGlow: BuildingGlow = () => NO_GLOW
+
 export const realBuildingHeights: BuildingHeights = (renderHeight, minHeight) => ({
   height: minHeight,
   // Buildings with no height tag still deserve a footprint block.
@@ -270,13 +373,35 @@ export type MapScene = {
   orbitCenter: () => Readonly<Vector3>
   /** Swaps the function that decides building heights, and re-renders with it. */
   setBuildingHeights: (heights: BuildingHeights) => void
-  /** How the buildings glow into the bloom. Intensity 0 is off. */
-  setBuildingGlow: (glow: { color: Color; intensity: number }) => void
+  /**
+   * Swaps the function that decides how each building glows, and re-renders
+   * with it.
+   */
+  setBuildingGlow: (glow: BuildingGlow) => void
+  /**
+   * How the roads glow into the bloom, or `null` to put them back to the
+   * plain draped roads. Intensity 0 leaves them showing, unlit.
+   */
+  setRoadGlow: (glow: { color: Color; intensity: number } | null) => void
+  /**
+   * Draws the ground ring around the orbit centre at `radius` metres, or
+   * `null` to clear it.
+   */
+  setGroundRing: (
+    ring: { radius: number; color: Color; intensity: number } | null,
+  ) => void
+  /** Lines the buildings' edges in a colour. Strength 0 is off. */
+  setBuildingEdges: (edges: { color: Color; strength: number }) => void
   /**
    * How rough the water runs, from 0 (a still mirror) to 1 (whipped up). The
    * visualizer drives it from the music; `stop` puts it back to 0.
    */
   setWaterChop: (level: number) => void
+  /**
+   * How hard the wind blows through the trees, from 0 (still) to 1. The
+   * visualizer drives it with the water; `stop` puts it back to 0.
+   */
+  setTreeWind: (level: number) => void
   /** Tints the scene's fill light, as the original demo does with `map.setLight`. */
   setFillLight: (light: { color: Color; intensity: number }) => void
   /** Restores the fill light the map opens with. */
@@ -312,8 +437,10 @@ export const createMapScene = async (
   // Every plugin has to be registered before init() — addPlugin() throws after.
   const defaultPlugin = new DefaultPlugin()
   const tilejson = new TileJsonPlugin()
+  const treesPlugin = new TreesPlugin()
   view.addPlugin(defaultPlugin)
   view.addPlugin(tilejson)
+  view.addPlugin(treesPlugin)
 
   // Initializes the WASM engine and its workers. Sources and layers can only
   // be added once this resolves.
@@ -366,6 +493,21 @@ export const createMapScene = async (
     sourceLayers: ['park'],
     polygon: { color: color(PALETTE.park), clampToGround: true },
   })
+  const { trees } = treesPlugin.addLayer({
+    source: tiles,
+    sourceLayers: ['landcover'],
+    trees: {
+      models: [{ url: TREES.url, values: ['wood'] }],
+      modelProperty: 'class',
+      size: TREES.size,
+      sizeVariation: TREES.sizeVariation,
+      density: TREES.density,
+      wind: TREES.calmWind,
+    },
+    // No `canopy`: a tile bakes at most five draped layers, and the ground
+    // cover, water and roads already take all five — a sixth drops the roads.
+  })
+  let treeWind: number = TREES.calmWind
   // The flat fill the map has always had, kept as the far-away and fallback
   // look for water.
   view.addLayer({
@@ -461,14 +603,59 @@ export const createMapScene = async (
   }
 
   /**
-   * Bloom reads the emissive buffer through an id mask, so only the layers
-   * that name it in `effectIds` glow — here, the buildings and nothing else.
+   * The glow and the edges read the scene through an id mask, so only the
+   * layers that name them in `effectIds` take them: the buildings, and the
+   * lit roads for the glow. All of it waits for the first beat, so the idle
+   * map pays for none of it.
    */
-  let bloom: ReturnType<typeof view.addEffect<SelectiveBloomEffectDesc>> | undefined
-  const ensureBloom = () => {
-    if (bloom) return
-    bloom = view.addEffect<SelectiveBloomEffectDesc>({ selectiveBloom: BLOOM })
-    buildings.update({ polygon: { effectIds: [bloom.id] } })
+  let beatEffects:
+    | {
+        edges: ReturnType<typeof view.addEffect<SelectiveOutlineEffectDesc>>
+        litRoads: ReturnType<typeof view.addLayer>
+        groundRing: ReturnType<typeof view.addMesh<PolylineMeshDesc>>
+      }
+    | undefined
+  let litRoadsShown = false
+  let groundRingShown = false
+  const ensureBeatEffects = () => {
+    if (beatEffects) return beatEffects
+    const bloom = view.addEffect<SelectiveBloomEffectDesc>({
+      selectiveBloom: BLOOM,
+    })
+    const edges = view.addEffect<SelectiveOutlineEffectDesc>({
+      selectiveOutline: { ...EDGES, edgeStrength: 0 },
+    })
+    buildings.update({ polygon: { effectIds: [bloom.id, edges.id] } })
+    const litRoads = view.addLayer({
+      type: 'vector',
+      source: tiles,
+      sourceLayers: ['transportation'],
+      polyline: {
+        ...LIT_ROADS,
+        color: color(PALETTE.road),
+        clampToGround: false,
+        emissiveIntensity: 0,
+        effectIds: [bloom.id],
+        show: false,
+      },
+    })
+    litRoads.on('featureCreated', ({ evaluator }) => {
+      restoreDepthTest(evaluator)
+    })
+    // Empty until a hit: a line without positions draws nothing.
+    const groundRing = view.addMesh<PolylineMeshDesc>({
+      polyline: {
+        positions: [],
+        ring: true,
+        clampToGround: false,
+        height: GROUND_RING.height,
+        width: GROUND_RING.width,
+        emissiveIntensity: 0,
+      },
+      effectIds: [bloom.id],
+    })
+    beatEffects = { edges, litRoads, groundRing }
+    return beatEffects
   }
 
   /** Keyed by evaluator, so a tile's centroids go when the tile does. */
@@ -479,16 +666,28 @@ export const createMapScene = async (
   })
 
   let buildingHeights = realBuildingHeights
+  let buildingGlow = noBuildingGlow
   buildings.on('featureUpdated', ({ evaluator }) => {
     addSceneEffects()
     const centroids = centroidsByTile.get(evaluator)
     evaluator.evaluate(
-      ({ properties, batchId }) =>
-        buildingHeights(
-          (properties?.['render_height'] as number | undefined) ?? 0,
-          (properties?.['render_min_height'] as number | undefined) ?? 0,
-          centroids?.get(centroidKey(batchId)),
-        ),
+      ({ properties, batchId }) => {
+        const renderHeight =
+          (properties?.['render_height'] as number | undefined) ?? 0
+        const glow = buildingGlow(renderHeight)
+        return {
+          ...buildingHeights(
+            renderHeight,
+            (properties?.['render_min_height'] as number | undefined) ?? 0,
+            centroids?.get(centroidKey(batchId)),
+          ),
+          // Both, every time, even unlit: a building given an intensity but
+          // no colour multiplies black, and one given neither keeps the last
+          // values it had.
+          emissive: glow.color,
+          emissiveIntensity: glow.intensity,
+        }
+      },
       { filters: ['render_height', 'render_min_height'] },
     )
   })
@@ -512,12 +711,74 @@ export const createMapScene = async (
       // fires `featureUpdated` again for the features already loaded.
       buildings.forceUpdate()
     },
-    setBuildingGlow: ({ color: glowColor, intensity }) => {
-      if (intensity > 0) ensureBloom()
-      buildings.update({
-        polygon: { emissiveColor: glowColor, emissiveIntensity: intensity },
+    setBuildingGlow: (glow) => {
+      if (glow !== noBuildingGlow) ensureBeatEffects()
+      buildingGlow = glow
+      // The same re-evaluation as the heights; two calls in one frame still
+      // make one pass.
+      buildings.forceUpdate()
+    },
+    setRoadGlow: (glow) => {
+      if (!glow) {
+        if (!litRoadsShown) return
+        litRoadsShown = false
+        beatEffects?.litRoads.update({ polyline: { show: false } })
+        return
+      }
+      const { litRoads } = ensureBeatEffects()
+      litRoads.update({
+        polyline: {
+          // Only sent when it changes: the colour and the intensity are all
+          // that move from frame to frame.
+          ...(litRoadsShown ? {} : { show: true }),
+          emissiveColor: glow.color,
+          emissiveIntensity: glow.intensity,
+        },
+      })
+      litRoadsShown = true
+    },
+    setGroundRing: (ring) => {
+      if (!ring) {
+        if (!groundRingShown) return
+        groundRingShown = false
+        beatEffects?.groundRing.update({ polyline: { positions: [] } })
+        return
+      }
+      const { groundRing } = ensureBeatEffects()
+      const { lng, lat, height } = orbitTarget
+      const metresPerLng = METRES_PER_DEGREE * Math.cos((lat * Math.PI) / 180)
+      const positions = []
+      for (let i = 0; i < GROUND_RING.segments; i += 1) {
+        const angle = (2 * Math.PI * i) / GROUND_RING.segments
+        positions.push({
+          lng: lng + (Math.sin(angle) * ring.radius) / metresPerLng,
+          lat: lat + (Math.cos(angle) * ring.radius) / METRES_PER_DEGREE,
+          height,
+        })
+      }
+      groundRing.update({
+        polyline: {
+          positions,
+          color: ring.color,
+          emissiveColor: ring.color,
+          emissiveIntensity: ring.intensity,
+        },
+      })
+      groundRingShown = true
+    },
+    setBuildingEdges: ({ color: edgeColor, strength }) => {
+      if (strength <= 0 && !beatEffects) return
+      ensureBeatEffects().edges.update({
+        selectiveOutline: { color: edgeColor, edgeStrength: strength },
       })
     },
+    setTreeWind: (level) => {
+      const wind = TREES.calmWind + (TREES.loudWind - TREES.calmWind) * level
+      if (wind === treeWind) return
+      treeWind = wind
+      trees.update({ type: 'vector', scatter: { wind } })
+    },
+
     setWaterChop: (level) => {
       water.update({
         polygon: {

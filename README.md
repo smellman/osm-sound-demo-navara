@@ -32,12 +32,22 @@ Implemented:
 - Wave mode (the water button in the player): instead of dancing by band, the
   buildings ripple outward from the centre of the view with the beat, as in
   the original's wave mode
-- A bloom glow on the buildings that pulses with the beat, in the colour the
-  hue sweep is passing through
+- A bloom glow on the buildings that pulses with the beat, band by band: each
+  building glows on its own band's beats and in its own band's colour, so the
+  low city lights up with the bass and the towers with the highs, while the
+  hue sweep turns all the colours together
+- An edge flash on the stronger beats: the buildings' outlines and roof lines
+  light up at once and die in about 120 ms, a strobe over the slower glow
+- Streets that glow with the bass: the road network lights up on the lowest
+  band's beats, in its colour, at a little over half the low buildings' glow
+- A ring of light that runs out over the ground from the centre of the view
+  on a hard bass hit, 700 m in 0.35 s, fading as it goes
 - Screen-space ambient occlusion, so the city reads as blocks rather than a
   field of flat panels
 - Rivers and bays on Navara's water material, lit and with travelling waves
   that get rougher the louder the music is
+- Trees in the woods — the Imperial Palace, the shrine and temple groves, the
+  park woods — swaying harder the louder the music is
 - VJ mode: the visualizer runs off a live audio input and the interface gets
   out of the way, so the map can be projected
 
@@ -92,10 +102,6 @@ connection.
 
 ## Notes
 
-- `@navaramap/three` inlines three's core into its own bundle, so the console
-  shows a `THREE.WARNING: Multiple instances of Three.js being imported` on
-  startup. It is upstream, still present in 0.3.0, and does not affect
-  rendering.
 - The building layer takes a while to fully populate on first load: the vector
   tileset maxes out at zoom 14 and the building geometry is the heaviest part
   of each tile.
@@ -138,7 +144,42 @@ connection.
 - The glow follows what a beat adds over a 1.2s baseline, not the loudness
   itself. Every signal in the chain sits near its ceiling — the loudest band's
   median is 0.82 against a maximum of 0.93 — so driving the glow from one
-  directly gives a city that glows flat out instead of pulsing.
+  directly gives a city that glows flat out instead of pulsing. Each band has
+  its own baseline, so a band glows on its own beats.
+- The glow is a per-feature emissive, evaluated with the heights, which
+  Navara 0.4 supports. The evaluator returns both the colour and the intensity
+  for every building, every time, including the unlit ones: a building given
+  an intensity but no colour multiplies black, and one given neither keeps
+  the last values it had. Setting the glow on the layer with `update()` every
+  frame, as before, would also re-run the whole evaluation a second time.
+- The edge flash is Navara 0.4's `selectiveOutline` with `innerEdges`, which
+  also draws roof lines and steps, not only the outline of the skyline. It
+  follows the same beat signal as the glow, against the loudest band, but only
+  past a floor: over three tracks of the catalogue that signal sits under 0.03
+  three quarters of the time, and a floor of 0.04 flashes the edges about once
+  every one to two seconds. Inner edges fade out from 1.5 to 3 km, where the
+  blocks are too small for their edges not to fill them solid. Like the bloom,
+  the outline pass waits for the first beat, so the idle map does not pay for
+  it.
+- The road glow is a second, undraped copy of the road network, 1 m over the
+  draped one: a draped line bakes into the tile texture and never reaches the
+  bloom, the same reason the water is a slab. It waits for the first beat and
+  is hidden on stop. It is not free — with the road glow on, a test run went
+  from about 36 to about 28 fps — and `blur` on the lines made it worse
+  (12 fps) and broke the render, so the lines are sharp.
+- The ground ring is a `PolylineMeshDesc` around the orbit centre, undraped
+  like the lit roads, its positions rebuilt every frame while it runs and
+  emptied between rings. It fires when the lowest band's punch crosses 0.06,
+  and again only once it has fallen under half of that: over the first two
+  minutes of three tracks of the catalogue, 0.4 to 0.8 rings a second. A
+  330 ms gap caps it at about three a second, the most a flash should repeat.
+- **Navara draws undraped vector polylines with the depth test off.**
+  `PolylineMesh.initMaterial` sets `depthTest = false`, as an overlay, so the
+  floating roads drew over every building in front of them, and the edge
+  flash then outlined them across the roofs. The lit road layer turns the
+  depth test back on for its own meshes on `featureCreated`, through the
+  evaluator's private mesh, as the building centroids do. Still the case in
+  0.4.0.
 - Screen-space reflections were tried and dropped. With the buildings given a
   reflectivity, the pass changed exactly zero pixels at both the demo's camera
   and a street-level one.
@@ -150,11 +191,23 @@ connection.
   globe turns into a pale grey ball. Waves also only advance while frames are
   being rendered, which in this demo means while something is playing, so the
   idle map gets a still mirror for free.
+- The trees come from `TreesPlugin` over the OpenMapTiles `landcover` of class
+  `wood`. Park lawns are their own class (`grass`, subclass `park`) and stay
+  flat. Navara ships no tree model, so `public/models/tree.glb` is a low-poly
+  one that `scripts/make-tree.py` writes (`python3 scripts/make-tree.py` after
+  changing its shape or colours). They are scenery rather than a beat effect:
+  a sway is a slow swing the engine runs, so the wind follows the smoothed
+  loudness, as the water does.
+- **A tile bakes at most five draped layers.** The ground cover (`landcover`,
+  `landuse`, `park`), the water fill and the roads take all five. A sixth —
+  `TreesPlugin`'s `canopy` fill — logs `Exceeded maximum MVT texture slots`
+  and the roads stop rendering, so the trees go without a canopy. Anything
+  else draped needs one of the five, or has to be undraped.
 - `depthOfField` cannot be used: Navara's wrapper builds the underlying
   `DepthOfFieldEffect` without passing the camera, so every frame throws
   `Cannot read properties of null (reading 'elements')`. `addEffect` itself
   succeeds, which makes it look like a scene problem rather than a one-line
-  upstream bug. Still the case in 0.3.0.
+  upstream bug. Still the case in 0.4.0.
 - The experimental `MapLibreStylePlugin` works — the demo's original
   `maptiler-toner-ja` style renders, labels and all — but is not used here. It
   needs `text-font` rewritten as `["literal", [...]]`, cannot read the legacy
@@ -162,10 +215,10 @@ connection.
   must be supplied by hand, and keeps its sources private, which means a second
   copy of the same tileset. The hand-written dark palette is also the look this
   demo wants.
-- `.claude/skills/navara-usage/` is a copy of the navara-usage skill, for AI
-  coding agents working on this project. Since 0.3.0 the skill ships inside the
-  package, so refreshing it is
-  `cp -R node_modules/@navaramap/three/skills/navara-usage .claude/skills/`.
+- `@navaramap/three` ships the navara-usage and navara-issue skills, for AI
+  coding agents working on this project. `pnpm-workspace.yaml` permits them,
+  so `pnpm install` links them into `.claude/skills/`, and they follow the
+  installed Navara version.
 
 ## License of the code
 

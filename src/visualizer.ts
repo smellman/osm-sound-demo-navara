@@ -3,7 +3,9 @@ import type { Vector3 } from 'three'
 import { BINS, type AudioEngine } from './audio'
 import {
   MIN_BUILDING_HEIGHT,
+  noBuildingGlow,
   realBuildingHeights,
+  type BuildingGlow,
   type BuildingHeights,
   type MapScene,
 } from './map'
@@ -15,6 +17,13 @@ import {
  */
 const BAND_RANGE = 200
 const BAND_WIDTH = BAND_RANGE / BINS
+
+/**
+ * The band a building belongs to. Buildings taller than the top of the range
+ * join the last band rather than dropping out of the scene.
+ */
+const bandOf = (renderHeight: number) =>
+  Math.min(BINS - 1, Math.floor(renderHeight / BAND_WIDTH))
 
 /**
  * How far a band's peak lifts its buildings. The metres part is flat, so a
@@ -32,7 +41,15 @@ const ORBIT_DEGREES_PER_MS = 1 / 700
 const HUE_MS_PER_DEGREE = 165
 
 /**
+ * How far apart in hue neighbouring bands glow, in degrees. The bands span
+ * three quarters of the colour wheel, so the low city and the towers glow in
+ * clearly different colours while the sweep turns them all together.
+ */
+const BAND_HUE_STEP = 270 / BINS
+
+/**
  * How quickly the baseline the glow is measured against follows the music.
+ * Each band has its own, and so does the edge flash, against the loudest band.
  *
  * The band envelopes sit near their ceiling most of the time — measured over
  * playback, the loudest band's median is 0.82 against a maximum of 0.93 — so
@@ -54,6 +71,12 @@ const GLOW_PUNCH_GAIN = 1.6
  * clipping starts around 0.4.
  */
 const GLOW_AT_FULL_PUNCH = 0.26
+/**
+ * The roads glow at this share of the low band's glow: a street is a long
+ * line across the whole view, so at the buildings' intensity the network
+ * outshines the city it runs through.
+ */
+const ROAD_GLOW_SHARE = 0.6
 
 /**
  * How the glow itself rises and falls, in milliseconds. The punch signal is
@@ -69,6 +92,44 @@ const GLOW_DECAY_MS = 450
  */
 const GLOW_SATURATION = 95
 const GLOW_LIGHTNESS = 55
+
+/**
+ * The edge flash: the buildings' outlines and roof lines light up on the same
+ * beats the glow swells on, but hit at once and die fast, so they read as a
+ * strobe over the slower glow rather than more of it.
+ */
+const FLASH_DECAY_MS = 120
+/**
+ * The punch a beat needs before the edges light, and how far past that it
+ * takes to light them fully. Measured over three tracks of the catalogue the
+ * punch sits under 0.03 three quarters of the time, and a beat pushes it to
+ * 0.1 or more; these keep the edges dark between beats and flash them on the
+ * stronger ones, about once every one to two seconds.
+ */
+const FLASH_FLOOR = 0.04
+const FLASH_RANGE = 0.12
+
+/**
+ * The ground ring: a hard bass hit sends a ring of light out over the ground
+ * from the centre of the view, fast, and gone before the next one.
+ *
+ * It fires when the lowest band's punch crosses `RING_FLOOR`, and only again
+ * once the punch has fallen back under half of that. Measured over three
+ * tracks of the catalogue, that is 0.4 to 0.8 rings a second; `RING_GAP_MS`
+ * caps it at about three, the most a flash should repeat.
+ */
+const RING_FLOOR = 0.06
+const RING_GAP_MS = 330
+/** How long a ring takes to run out, and how far it gets, in metres. */
+const RING_MS = 350
+const RING_RADIUS = 700
+/** Emissive at the start of a ring, falling to 0 as it reaches its edge. */
+const RING_INTENSITY = 1
+const RING_LIGHTNESS = 65
+/** Edge strength at a full flash; past about 1 the lines are solid. */
+const FLASH_AT_FULL = 1.5
+/** Lighter than the glow, so the lines stand out against the lit faces. */
+const FLASH_LIGHTNESS = 80
 
 /**
  * How loud the music has to get before the water is at its roughest. The
@@ -99,9 +160,7 @@ const approach = (elapsed: number, timeConstant: number) =>
 const liftedHeights =
   (levels: Readonly<Float32Array>): BuildingHeights =>
   (renderHeight, minHeight) => {
-    // Buildings taller than the top of the range join the last band rather
-    // than dropping out of the scene.
-    const band = Math.min(BINS - 1, Math.floor(renderHeight / BAND_WIDTH))
+    const band = bandOf(renderHeight)
     const resting = Math.max(renderHeight, minHeight + MIN_BUILDING_HEIGHT)
     const lift = BAND_LIFT_METRES + resting * BAND_LIFT_RATIO
     return {
@@ -226,11 +285,27 @@ export const createVisualizer = (
   audio: AudioEngine,
 ): Visualizer => {
   const lightColor = new Color()
-  const glowColor = new Color()
-  /** Slow follower of the loudest band; the glow is whatever rises above it. */
-  let glowBaseline = 0
-  /** The glow actually in force, easing towards each beat's punch. */
-  let glow = 0
+  /** Slow follower of each band; its glow is whatever rises above it. */
+  const glowBaselines = new Float32Array(BINS)
+  /** Each band's glow actually in force, easing towards its punch. */
+  const glows = new Float32Array(BINS)
+  /** What each band's buildings glow with, rewritten every frame. */
+  const bandGlows = Array.from({ length: BINS }, () => ({
+    color: new Color(),
+    intensity: 0,
+  }))
+  const glowByBand: BuildingGlow = (renderHeight) =>
+    bandGlows[bandOf(renderHeight)] ?? bandGlows[0]!
+  /** Slow follower of the loudest band, which the edge flash rises over. */
+  let flashBaseline = 0
+  /** The edge flash: jumps to each beat's punch, then falls away. */
+  let flash = 0
+  const flashColor = new Color()
+  /** When the current ring went out, or `null` with no ring running. */
+  let ringStartedAt: number | null = null
+  let lastRingAt = -Infinity
+  let ringArmed = true
+  const ringColor = new Color()
   /** Smoothed band levels, 0-1, one per frequency band. */
   const levels = new Float32Array(BINS)
   let smoothedAverage = 0
@@ -243,6 +318,8 @@ export const createVisualizer = (
   let waveMode = false
   const energyHistory = createEnergyHistory()
   const waveRings = new Float32Array(WAVE_RINGS)
+  // Shares the low band's colour object; only the intensity is its own.
+  const roadGlow = { color: bandGlows[0]!.color, intensity: 0 }
 
   const draw = (now: DOMHighResTimeStamp) => {
     frame = requestAnimationFrame(draw)
@@ -266,17 +343,39 @@ export const createVisualizer = (
       if (next > peak) peak = next
     }
     smoothedAverage += (average - smoothedAverage) * approach(elapsed, RELEASE_MS)
-    glowBaseline += (peak - glowBaseline) * approach(elapsed, GLOW_BASELINE_MS)
+    flashBaseline += (peak - flashBaseline) * approach(elapsed, GLOW_BASELINE_MS)
 
     orbitStartedAt ??= now
 
     // Only what a beat adds over the running baseline, so the city is dark
     // between beats instead of glowing flat out.
-    const punch = Math.min(1, Math.max(0, peak - glowBaseline) * GLOW_PUNCH_GAIN)
-    glow +=
-      (punch - glow) *
-      approach(elapsed, punch > glow ? GLOW_ATTACK_MS : GLOW_DECAY_MS)
+    const punch = Math.min(1, Math.max(0, peak - flashBaseline) * GLOW_PUNCH_GAIN)
+    const hit = Math.min(1, Math.max(0, (punch - FLASH_FLOOR) / FLASH_RANGE))
+    flash = Math.max(hit, flash * (1 - approach(elapsed, FLASH_DECAY_MS)))
     const hue = (now / HUE_MS_PER_DEGREE) % 360
+
+    // Each band glows on its own beats, in its own colour: the low city with
+    // the bass, the towers with the highs.
+    let bassPunch = 0
+    for (let band = 0; band < BINS; band += 1) {
+      const level = levels[band] ?? 0
+      const baseline = glowBaselines[band] ?? 0
+      const bandPunch = Math.min(1, Math.max(0, level - baseline) * GLOW_PUNCH_GAIN)
+      glowBaselines[band] =
+        baseline + (level - baseline) * approach(elapsed, GLOW_BASELINE_MS)
+      const glow = glows[band] ?? 0
+      const next =
+        glow +
+        (bandPunch - glow) *
+          approach(elapsed, bandPunch > glow ? GLOW_ATTACK_MS : GLOW_DECAY_MS)
+      glows[band] = next
+      if (band === 0) bassPunch = bandPunch
+      const look = bandGlows[band]!
+      look.color.setStyle(
+        `hsl(${(hue + band * BAND_HUE_STEP) % 360}, ${GLOW_SATURATION}%, ${GLOW_LIGHTNESS}%)`,
+      )
+      look.intensity = next * GLOW_AT_FULL_PUNCH
+    }
 
     if (waveMode) {
       let energy = 0
@@ -291,16 +390,45 @@ export const createVisualizer = (
     } else {
       scene.setBuildingHeights(liftedHeights(levels))
     }
-    // The water takes the smoothed average rather than the beat: a river
-    // builds and settles over a passage, it does not flinch on every kick.
-    scene.setWaterChop(Math.min(1, smoothedAverage / CHOP_AT_FULL_LEVEL))
-    // The whole layer glows together: bloom reads one emissive buffer, so the
-    // per-band difference stays in the heights rather than the light.
-    scene.setBuildingGlow({
-      color: glowColor.setStyle(
-        `hsl(${hue}, ${GLOW_SATURATION}%, ${GLOW_LIGHTNESS}%)`,
+    // The water and the trees take the smoothed average rather than the beat:
+    // a river or a wood builds and settles over a passage, it does not flinch
+    // on every kick.
+    const loudness = Math.min(1, smoothedAverage / CHOP_AT_FULL_LEVEL)
+    scene.setWaterChop(loudness)
+    scene.setTreeWind(loudness)
+    scene.setBuildingGlow(glowByBand)
+    // The streets glow with the lowest band, the same colour and the same
+    // beats as the low city around them: the ground takes the bass.
+    roadGlow.intensity = bandGlows[0]!.intensity * ROAD_GLOW_SHARE
+    scene.setRoadGlow(roadGlow)
+    if (bassPunch < RING_FLOOR / 2) ringArmed = true
+    if (ringArmed && bassPunch >= RING_FLOOR && now - lastRingAt >= RING_GAP_MS) {
+      ringArmed = false
+      lastRingAt = now
+      ringStartedAt = now
+    }
+    if (ringStartedAt !== null) {
+      const t = (now - ringStartedAt) / RING_MS
+      if (t >= 1) {
+        ringStartedAt = null
+        scene.setGroundRing(null)
+      } else {
+        // Out fast and slowing, the way a shock wave spreads.
+        const eased = 1 - (1 - t) * (1 - t)
+        scene.setGroundRing({
+          radius: RING_RADIUS * eased,
+          color: ringColor.setStyle(
+            `hsl(${hue}, ${GLOW_SATURATION}%, ${RING_LIGHTNESS}%)`,
+          ),
+          intensity: RING_INTENSITY * (1 - t),
+        })
+      }
+    }
+    scene.setBuildingEdges({
+      color: flashColor.setStyle(
+        `hsl(${hue}, ${GLOW_SATURATION}%, ${FLASH_LIGHTNESS}%)`,
       ),
-      intensity: glow * GLOW_AT_FULL_PUNCH,
+      strength: flash * FLASH_AT_FULL,
     })
     scene.orbitTo(
       (orbitFrom + (now - orbitStartedAt) * ORBIT_DEGREES_PER_MS) % 360,
@@ -336,13 +464,22 @@ export const createVisualizer = (
       levels.fill(0)
       energyHistory.clear()
       smoothedAverage = 0
-      glowBaseline = 0
-      glow = 0
+      glowBaselines.fill(0)
+      glows.fill(0)
+      flashBaseline = 0
+      flash = 0
+      ringStartedAt = null
+      lastRingAt = -Infinity
+      ringArmed = true
       scene.setContinuousRendering(false)
       // Back to the city as it really is.
       scene.setBuildingHeights(realBuildingHeights)
-      scene.setBuildingGlow({ color: glowColor, intensity: 0 })
+      scene.setBuildingGlow(noBuildingGlow)
+      scene.setRoadGlow(null)
+      scene.setGroundRing(null)
+      scene.setBuildingEdges({ color: flashColor, strength: 0 })
       scene.setWaterChop(0)
+      scene.setTreeWind(0)
       scene.resetFillLight()
     },
 
