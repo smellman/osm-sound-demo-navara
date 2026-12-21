@@ -19,7 +19,7 @@ import {
   DefaultPlugin,
   type DefaultDescriptions,
 } from '@navaramap/three-default-plugin'
-import { TileJsonPlugin } from '@navaramap/three-plugins'
+import { TileJsonPlugin, TreesPlugin } from '@navaramap/three-plugins'
 
 /**
  * OpenStreetMap Japan's OpenMapTiles vector tileset — the same data the
@@ -157,6 +157,26 @@ const WATER = {
   flowSpeed: 0.4,
   /** Camera zoom the material switches on at; see `syncWaterToZoom`. */
   minZoom: 12,
+} as const
+
+/**
+ * Trees in the woods: OpenMapTiles `landcover` of class `wood`, which in Tokyo
+ * is the Imperial Palace, the shrine and temple groves and the park woods. The
+ * lawns (`grass`, subclass `park`) stay flat. The model is the low-poly tree
+ * `scripts/make-tree.py` writes. They are scenery, not a beat effect: a sway
+ * is a slow swing the engine runs, so the wind only follows the loudness over
+ * a passage, as the water does, and the trees stand still on the idle map.
+ */
+const TREES = {
+  url: `${import.meta.env.BASE_URL}models/tree.glb`,
+  /** Metres tall, give or take `sizeVariation`. */
+  size: 11,
+  sizeVariation: 0.3,
+  /** Trees per hectare: a grove, not a closed forest. */
+  density: 150,
+  /** Sway of a tree top, as a fraction of its height, quiet and at full level. */
+  calmWind: 0,
+  loudWind: 0.04,
 } as const
 
 /**
@@ -352,6 +372,11 @@ export type MapScene = {
    * visualizer drives it from the music; `stop` puts it back to 0.
    */
   setWaterChop: (level: number) => void
+  /**
+   * How hard the wind blows through the trees, from 0 (still) to 1. The
+   * visualizer drives it with the water; `stop` puts it back to 0.
+   */
+  setTreeWind: (level: number) => void
   /** Tints the scene's fill light, as the original demo does with `map.setLight`. */
   setFillLight: (light: { color: Color; intensity: number }) => void
   /** Restores the fill light the map opens with. */
@@ -387,8 +412,10 @@ export const createMapScene = async (
   // Every plugin has to be registered before init() — addPlugin() throws after.
   const defaultPlugin = new DefaultPlugin()
   const tilejson = new TileJsonPlugin()
+  const treesPlugin = new TreesPlugin()
   view.addPlugin(defaultPlugin)
   view.addPlugin(tilejson)
+  view.addPlugin(treesPlugin)
 
   // Initializes the WASM engine and its workers. Sources and layers can only
   // be added once this resolves.
@@ -441,6 +468,21 @@ export const createMapScene = async (
     sourceLayers: ['park'],
     polygon: { color: color(PALETTE.park), clampToGround: true },
   })
+  const { trees } = treesPlugin.addLayer({
+    source: tiles,
+    sourceLayers: ['landcover'],
+    trees: {
+      models: [{ url: TREES.url, values: ['wood'] }],
+      modelProperty: 'class',
+      size: TREES.size,
+      sizeVariation: TREES.sizeVariation,
+      density: TREES.density,
+      wind: TREES.calmWind,
+    },
+    // No `canopy`: a tile bakes at most five draped layers, and the ground
+    // cover, water and roads already take all five — a sixth drops the roads.
+  })
+  let treeWind: number = TREES.calmWind
   // The flat fill the map has always had, kept as the far-away and fallback
   // look for water.
   view.addLayer({
@@ -662,6 +704,13 @@ export const createMapScene = async (
         selectiveOutline: { color: edgeColor, edgeStrength: strength },
       })
     },
+    setTreeWind: (level) => {
+      const wind = TREES.calmWind + (TREES.loudWind - TREES.calmWind) * level
+      if (wind === treeWind) return
+      treeWind = wind
+      trees.update({ type: 'vector', scatter: { wind } })
+    },
+
     setWaterChop: (level) => {
       water.update({
         polygon: {

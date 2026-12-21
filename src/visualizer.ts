@@ -365,9 +365,12 @@ export const createVisualizer = (
     } else {
       scene.setBuildingHeights(liftedHeights(levels))
     }
-    // The water takes the smoothed average rather than the beat: a river
-    // builds and settles over a passage, it does not flinch on every kick.
-    scene.setWaterChop(Math.min(1, smoothedAverage / CHOP_AT_FULL_LEVEL))
+    // The water and the trees take the smoothed average rather than the beat:
+    // a river or a wood builds and settles over a passage, it does not flinch
+    // on every kick.
+    const loudness = Math.min(1, smoothedAverage / CHOP_AT_FULL_LEVEL)
+    scene.setWaterChop(loudness)
+    scene.setTreeWind(loudness)
     scene.setBuildingGlow(glowByBand)
     // The streets glow with the lowest band, the same colour and the same
     // beats as the low city around them: the ground takes the bass.
@@ -424,6 +427,7 @@ export const createVisualizer = (
       scene.setRoadGlow(null)
       scene.setBuildingEdges({ color: flashColor, strength: 0 })
       scene.setWaterChop(0)
+      scene.setTreeWind(0)
       scene.resetFillLight()
     },
 
