@@ -126,6 +126,17 @@ const RING_RADIUS = 700
 /** Emissive at the start of a ring, falling to 0 as it reaches its edge. */
 const RING_INTENSITY = 1
 const RING_LIGHTNESS = 65
+/**
+ * The traffic: lights running along the roads. They cruise between beats and
+ * surge forward on the bass, on the same glow the low city lights with, so
+ * the streets move with the kick.
+ */
+const TRAFFIC_SPEED = 40
+/** Metres a second the strongest bass beat adds to that. */
+const TRAFFIC_SURGE = 160
+/** Emissive of the lights between beats, and what a full bass beat adds. */
+const TRAFFIC_GLOW = 0.6
+const TRAFFIC_BEAT_GLOW = 0.6
 /** Edge strength at a full flash; past about 1 the lines are solid. */
 const FLASH_AT_FULL = 1.5
 /** Lighter than the glow, so the lines stand out against the lit faces. */
@@ -320,6 +331,8 @@ export const createVisualizer = (
   const waveRings = new Float32Array(WAVE_RINGS)
   // Shares the low band's colour object; only the intensity is its own.
   const roadGlow = { color: bandGlows[0]!.color, intensity: 0 }
+  /** Metres the traffic has run since playback started. */
+  let trafficDistance = 0
 
   const draw = (now: DOMHighResTimeStamp) => {
     frame = requestAnimationFrame(draw)
@@ -424,6 +437,13 @@ export const createVisualizer = (
         })
       }
     }
+    const bassGlow = glows[0] ?? 0
+    trafficDistance +=
+      (elapsed / 1000) * (TRAFFIC_SPEED + TRAFFIC_SURGE * bassGlow)
+    scene.setTraffic({
+      distance: trafficDistance,
+      intensity: TRAFFIC_GLOW + TRAFFIC_BEAT_GLOW * bassGlow,
+    })
     scene.setBuildingEdges({
       color: flashColor.setStyle(
         `hsl(${hue}, ${GLOW_SATURATION}%, ${FLASH_LIGHTNESS}%)`,
@@ -477,6 +497,7 @@ export const createVisualizer = (
       scene.setBuildingGlow(noBuildingGlow)
       scene.setRoadGlow(null)
       scene.setGroundRing(null)
+      scene.setTraffic(null)
       scene.setBuildingEdges({ color: flashColor, strength: 0 })
       scene.setWaterChop(0)
       scene.setTreeWind(0)

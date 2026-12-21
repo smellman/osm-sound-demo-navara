@@ -12,6 +12,7 @@ import {
 } from 'three'
 import type {
   AmbientLightDesc,
+  InstancedSphereMeshDesc,
   PolylineMeshDesc,
   SelectiveBloomEffectDesc,
   SelectiveOutlineEffectDesc,
@@ -21,6 +22,12 @@ import {
   type DefaultDescriptions,
 } from '@navaramap/three-default-plugin'
 import { TileJsonPlugin, TreesPlugin } from '@navaramap/three-plugins'
+import {
+  TrafficMotionDesc,
+  loadTraffic,
+  type TrafficConfig,
+  type TrafficRoads,
+} from './traffic'
 
 /**
  * OpenStreetMap Japan's OpenMapTiles vector tileset — the same data the
@@ -364,6 +371,27 @@ export const realBuildingHeights: BuildingHeights = (renderHeight, minHeight) =>
   extrudedHeight: Math.max(renderHeight, minHeight + MIN_BUILDING_HEIGHT),
 })
 
+/**
+ * The lights of the traffic: white head lights and red tail lights, half
+ * each.
+ */
+const TRAFFIC = {
+  headColor: '#fff1d6',
+  tailColor: '#ff3020',
+  /** Radius of a light, in metres. */
+  size: 2.5,
+  /** Never smaller than this on screen, in pixels. */
+  minimumPixelSize: 2.5,
+  segments: 6,
+  /** Metres left of a road's centre line the cars keep to. */
+  lane: 3,
+  /**
+   * Metres the centre of the view moves before the roads are read again
+   * around it: about half the reach of the tiles read.
+   */
+  reloadMetres: 1500,
+} as const
+
 export type MapScene = {
   view: MapView
   /**
@@ -390,6 +418,11 @@ export type MapScene = {
   setGroundRing: (
     ring: { radius: number; color: Color; intensity: number } | null,
   ) => void
+  /**
+   * Runs the traffic: every car `distance` metres along its road from where
+   * it started, its lights at `intensity`. `null` hides it.
+   */
+  setTraffic: (traffic: { distance: number; intensity: number } | null) => void
   /** Lines the buildings' edges in a colour. Strength 0 is off. */
   setBuildingEdges: (edges: { color: Color; strength: number }) => void
   /**
@@ -445,6 +478,8 @@ export const createMapScene = async (
   // Initializes the WASM engine and its workers. Sources and layers can only
   // be added once this resolves.
   await view.init()
+  // Custom motions register after init(), like any descriptor.
+  view.registerMotion('traffic', TrafficMotionDesc)
 
   // The extruded buildings are lit geometry, so without a light they render
   // black. The draped (clampToGround) layers bake into tile textures and
@@ -613,6 +648,7 @@ export const createMapScene = async (
         edges: ReturnType<typeof view.addEffect<SelectiveOutlineEffectDesc>>
         litRoads: ReturnType<typeof view.addLayer>
         groundRing: ReturnType<typeof view.addMesh<PolylineMeshDesc>>
+        bloomId: string
       }
     | undefined
   let litRoadsShown = false
@@ -654,8 +690,74 @@ export const createMapScene = async (
       },
       effectIds: [bloom.id],
     })
-    beatEffects = { edges, litRoads, groundRing }
+    beatEffects = { edges, litRoads, groundRing, bloomId: bloom.id }
     return beatEffects
+  }
+
+  /**
+   * The traffic waits for the first frame of music, and for its roads: they
+   * are read from the tiles around the centre of the view, again whenever
+   * the centre moves far enough. Until then nothing runs.
+   */
+  let traffic:
+    | {
+        motion: ReturnType<typeof view.addMotion<TrafficMotionDesc>>
+        lights: ReturnType<typeof view.addMesh<InstancedSphereMeshDesc>>[]
+      }
+    | undefined
+  let trafficCenter: Vector3 | null = null
+  let trafficLoading = false
+  let trafficShown = false
+  const addTraffic = (roads: TrafficRoads) => {
+    const { bloomId } = ensureBeatEffects()
+    const lights = [TRAFFIC.headColor, TRAFFIC.tailColor].map((light) =>
+      view.addMesh<InstancedSphereMeshDesc>({
+        scale: { x: TRAFFIC.size, y: TRAFFIC.size, z: TRAFFIC.size },
+        spheres: {
+          widthSegments: TRAFFIC.segments,
+          heightSegments: TRAFFIC.segments / 2,
+          // Black under the light, so a car is only its emissive glow.
+          color: color('#000000'),
+          emissiveColor: color(light),
+          emissiveIntensity: 0,
+          minimumPixelSize: TRAFFIC.minimumPixelSize,
+        },
+        effectIds: [bloomId],
+      }),
+    )
+    // A variable, not a literal: addMotion is typed for the built-in motions,
+    // and a literal's `traffic` key would be refused as unknown.
+    const config: TrafficConfig = {
+      traffic: roads,
+      targets: lights.map((mesh, index) => ({
+        mesh,
+        filter: ({ properties }) => properties['light'] === index,
+      })),
+      visible: trafficShown,
+    }
+    traffic = { motion: view.addMotion<TrafficMotionDesc>(config), lights }
+  }
+  const readTraffic = () => {
+    const center = orbitCenter().clone()
+    if (
+      trafficLoading ||
+      (trafficCenter && trafficCenter.distanceTo(center) < TRAFFIC.reloadMetres)
+    ) {
+      return
+    }
+    trafficLoading = true
+    trafficCenter = center
+    loadTraffic(OSM_JP_TILEJSON_URL, orbitTarget)
+      .then((roads) => {
+        if (traffic) traffic.motion.update({ traffic: roads })
+        else addTraffic(roads)
+      })
+      .catch((error: unknown) => {
+        console.warn('Could not read the roads for the traffic:', error)
+      })
+      .finally(() => {
+        trafficLoading = false
+      })
   }
 
   /** Keyed by evaluator, so a tile's centroids go when the tile does. */
@@ -765,6 +867,25 @@ export const createMapScene = async (
         },
       })
       groundRingShown = true
+    },
+    setTraffic: (state) => {
+      if (!state) {
+        if (!trafficShown) return
+        trafficShown = false
+        traffic?.motion.update({ visible: false })
+        return
+      }
+      readTraffic()
+      if (!traffic) {
+        trafficShown = true
+        return
+      }
+      if (!trafficShown) traffic.motion.update({ visible: true })
+      trafficShown = true
+      traffic.motion.ref.setDistance(state.distance, TRAFFIC.lane)
+      for (const lights of traffic.lights) {
+        lights.update({ spheres: { emissiveIntensity: state.intensity } })
+      }
     },
     setBuildingEdges: ({ color: edgeColor, strength }) => {
       if (strength <= 0 && !beatEffects) return
