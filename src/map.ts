@@ -4,7 +4,12 @@ import ThreeView, {
   vector3ToGeodetic,
   type FeatureEvaluator,
 } from '@navaramap/three'
-import { Vector3, type BufferAttribute, type Object3D } from 'three'
+import {
+  Vector3,
+  type BufferAttribute,
+  type Material,
+  type Object3D,
+} from 'three'
 import type {
   AmbientLightDesc,
   SelectiveBloomEffectDesc,
@@ -169,6 +174,18 @@ const ATTRIBUTION_STYLE = {
   borderColor: 'rgba(255, 255, 255, 0.15)',
 } as const
 
+/**
+ * The roads that glow with the beat. A draped line bakes into the tile texture
+ * and never reaches the emissive buffer the bloom reads, so the glow is a
+ * second, undraped copy of the road network floated just off the ground over
+ * the draped one, as the water does.
+ */
+const LIT_ROADS = {
+  /** Metres above the ground: enough to clear the draped roads under it. */
+  height: 1,
+  width: 2,
+} as const
+
 /** Fallback block height for buildings the data has no height for. */
 export const MIN_BUILDING_HEIGHT = 3
 
@@ -214,6 +231,25 @@ export type BuildingHeights = (
  * same way makes the two meet.
  */
 const centroidKey = (batchId: number) => Math.fround(batchId)
+
+/**
+ * Navara draws every undraped vector polyline with the depth test off
+ * (`PolylineMesh.initMaterial`), as an overlay: right for a route over the
+ * map, wrong for roads in a city, which then shine through every building in
+ * front of them. The lit roads turn it back on for their own meshes. Reaches
+ * into the evaluator's private mesh, as the centroids below do.
+ */
+const restoreDepthTest = (evaluator: FeatureEvaluator) => {
+  const obj = (evaluator as unknown as { obj?: Object3D }).obj
+  obj?.traverse((child) => {
+    const { material } = child as Object3D & {
+      material?: Material | Material[]
+    }
+    for (const m of Array.isArray(material) ? material : material ? [material] : []) {
+      m.depthTest = true
+    }
+  })
+}
 
 const readBuildingCentroids = (
   evaluator: FeatureEvaluator,
@@ -304,6 +340,11 @@ export type MapScene = {
    * with it.
    */
   setBuildingGlow: (glow: BuildingGlow) => void
+  /**
+   * How the roads glow into the bloom, or `null` to put them back to the
+   * plain draped roads. Intensity 0 leaves them showing, unlit.
+   */
+  setRoadGlow: (glow: { color: Color; intensity: number } | null) => void
   /** Lines the buildings' edges in a colour. Strength 0 is off. */
   setBuildingEdges: (edges: { color: Color; strength: number }) => void
   /**
@@ -496,15 +537,17 @@ export const createMapScene = async (
 
   /**
    * The glow and the edges read the scene through an id mask, so only the
-   * layers that name them in `effectIds` take them — here, the buildings and
-   * nothing else. Both wait for the first beat, so the idle map pays for
-   * neither pass.
+   * layers that name them in `effectIds` take them: the buildings, and the
+   * lit roads for the glow. All of it waits for the first beat, so the idle
+   * map pays for none of it.
    */
   let beatEffects:
     | {
         edges: ReturnType<typeof view.addEffect<SelectiveOutlineEffectDesc>>
+        litRoads: ReturnType<typeof view.addLayer>
       }
     | undefined
+  let litRoadsShown = false
   const ensureBeatEffects = () => {
     if (beatEffects) return beatEffects
     const bloom = view.addEffect<SelectiveBloomEffectDesc>({
@@ -514,7 +557,23 @@ export const createMapScene = async (
       selectiveOutline: { ...EDGES, edgeStrength: 0 },
     })
     buildings.update({ polygon: { effectIds: [bloom.id, edges.id] } })
-    beatEffects = { edges }
+    const litRoads = view.addLayer({
+      type: 'vector',
+      source: tiles,
+      sourceLayers: ['transportation'],
+      polyline: {
+        ...LIT_ROADS,
+        color: color(PALETTE.road),
+        clampToGround: false,
+        emissiveIntensity: 0,
+        effectIds: [bloom.id],
+        show: false,
+      },
+    })
+    litRoads.on('featureCreated', ({ evaluator }) => {
+      restoreDepthTest(evaluator)
+    })
+    beatEffects = { edges, litRoads }
     return beatEffects
   }
 
@@ -577,6 +636,25 @@ export const createMapScene = async (
       // The same re-evaluation as the heights; two calls in one frame still
       // make one pass.
       buildings.forceUpdate()
+    },
+    setRoadGlow: (glow) => {
+      if (!glow) {
+        if (!litRoadsShown) return
+        litRoadsShown = false
+        beatEffects?.litRoads.update({ polyline: { show: false } })
+        return
+      }
+      const { litRoads } = ensureBeatEffects()
+      litRoads.update({
+        polyline: {
+          // Only sent when it changes: the colour and the intensity are all
+          // that move from frame to frame.
+          ...(litRoadsShown ? {} : { show: true }),
+          emissiveColor: glow.color,
+          emissiveIntensity: glow.intensity,
+        },
+      })
+      litRoadsShown = true
     },
     setBuildingEdges: ({ color: edgeColor, strength }) => {
       if (strength <= 0 && !beatEffects) return

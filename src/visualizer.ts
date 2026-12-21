@@ -71,6 +71,12 @@ const GLOW_PUNCH_GAIN = 1.6
  * clipping starts around 0.4.
  */
 const GLOW_AT_FULL_PUNCH = 0.26
+/**
+ * The roads glow at this share of the low band's glow: a street is a long
+ * line across the whole view, so at the buildings' intensity the network
+ * outshines the city it runs through.
+ */
+const ROAD_GLOW_SHARE = 0.6
 
 /**
  * How the glow itself rises and falls, in milliseconds. The punch signal is
@@ -289,6 +295,8 @@ export const createVisualizer = (
   let waveMode = false
   const energyHistory = createEnergyHistory()
   const waveRings = new Float32Array(WAVE_RINGS)
+  // Shares the low band's colour object; only the intensity is its own.
+  const roadGlow = { color: bandGlows[0]!.color, intensity: 0 }
 
   const draw = (now: DOMHighResTimeStamp) => {
     frame = requestAnimationFrame(draw)
@@ -361,6 +369,10 @@ export const createVisualizer = (
     // builds and settles over a passage, it does not flinch on every kick.
     scene.setWaterChop(Math.min(1, smoothedAverage / CHOP_AT_FULL_LEVEL))
     scene.setBuildingGlow(glowByBand)
+    // The streets glow with the lowest band, the same colour and the same
+    // beats as the low city around them: the ground takes the bass.
+    roadGlow.intensity = bandGlows[0]!.intensity * ROAD_GLOW_SHARE
+    scene.setRoadGlow(roadGlow)
     scene.setBuildingEdges({
       color: flashColor.setStyle(
         `hsl(${hue}, ${GLOW_SATURATION}%, ${FLASH_LIGHTNESS}%)`,
@@ -409,6 +421,7 @@ export const createVisualizer = (
       // Back to the city as it really is.
       scene.setBuildingHeights(realBuildingHeights)
       scene.setBuildingGlow(noBuildingGlow)
+      scene.setRoadGlow(null)
       scene.setBuildingEdges({ color: flashColor, strength: 0 })
       scene.setWaterChop(0)
       scene.resetFillLight()
